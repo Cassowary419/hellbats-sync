@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Hellbats • Radio sync</title>
+<style>
+*{box-sizing:border-box}body{background:#09131b;color:#e6f2fa;font:16px system-ui;margin:0 auto;padding:32px 20px;max-width:470px}header,aside{display:flex;justify-content:space-between;align-items:center}header{color:#ff995e;letter-spacing:2px;font:bold 13px monospace}h1{letter-spacing:-1px;margin:32px 0 6px}p,small{color:#adc2d3;line-height:1.5}section{margin:18px 0;padding:18px;background:#13222e;border:1px solid #294151;border-radius:20px}button,input{width:100%;font:600 16px system-ui;border:0;border-radius:12px;padding:14px}button{background:#ff934d;color:#1d120c;cursor:pointer;margin-top:12px}button:disabled{opacity:.45}input{background:#233948;color:white;margin-top:7px}aside{gap:9px}label{font-size:13px;color:#aec3d2;display:block;min-width:0}#status{color:#75e6c0;white-space:pre-line}#disconnect{background:#273947;color:white}time{color:#b6cbd9;letter-spacing:0}summary{cursor:pointer;padding:12px 0}strong{font-size:18px}details{margin-top:12px}
+</style>
+<header>FFG-24 / HELLBATS <time id="utc"></time></header>
+<h1>Satellite sync</h1><small>Baofeng DM-36 · sat5</small>
+<section><strong>1 &nbsp; Observer position</strong>
+<p id="fix">Use precise location outdoors, or enter the coordinates yourself.</p>
+<button id="gps">Use phone location</button>
+<details id="manual"><summary>Review or enter manually</summary>
+<aside><label>Latitude<input id="lat" type="number" step="any" placeholder="±90"></label><label>Longitude<input id="lon" type="number" step="any" placeholder="±180"></label></aside>
+<label>Altitude in metres<input id="alt" type="number" step="any" placeholder="Required"></label>
+<small>West and south are negative. Use the elevation of your location.</small></details></section>
+<section><strong>2 &nbsp; Radio link</strong>
+<p>Set Settings → Location → Position source to Computer. Under Settings → Connections → Host port, select Bluetooth.</p>
+<button id="connect">Choose radio</button>
+<p id="status" role="status">Disconnected</p>
+<button id="send" disabled>Send position &amp; UTC</button>
+<button id="disconnect" hidden>Disconnect</button></section>
+<small>Switch Host port back to Cable after use. Location is shared with the radio’s position features. Turn off automatic beacons before syncing. This page does not upload or save coordinates.</small>
+<script>
+'use strict';
+const enc=new TextEncoder(),dec=new TextDecoder();
+function check(x,msg){if(!x)throw Error(msg)}
+function crc(a){
+ let c=65535;
+ for(const b of a){c^=b<<8;for(let i=0;i<8;i++)c=((c<<1)^((c&32768)?4129:0))&65535}
+ return c
+}
+function frame(cmd,seq,p=[]){
+ const b=[cmd,seq,p.length&255,p.length>>8,...p],c=crc(b);
+ return Uint8Array.from([165,90,...b,c&255,c>>8])
+}
+function coordinate(v,n){
+ const a=Math.round(Math.abs(v)*600000);
+ return String(Math.floor(a/600000)).padStart(n,'0')+((a%600000)/10000).toFixed(4).padStart(7,'0')
+}
+function messages(lat,lon,alt,now){
+ check([lat,lon,alt].every(Number.isFinite)&&Math.abs(lat)<=90&&Math.abs(lon)<=180&&alt>=-500&&alt<=9000,'Check latitude, longitude and altitude.');
+ const pos=[coordinate(lat,2),lat<0?'S':'N',coordinate(lon,3),lon<0?'W':'E'].join(',');
+ const iso=now.toISOString(),t=iso.slice(11,19).replaceAll(':',''),d=iso.slice(8,10)+iso.slice(5,7)+iso.slice(2,4);
+ return ['GPGGA,'+t+','+pos+',1,,,'+Math.round(alt)+',M,,,','GPRMC,'+t+',A,'+pos+',0,0,'+d+',,'].map(body=>{
+ const sum=enc.encode(body).reduce((a,b)=>a^b,0).toString(16).toUpperCase().padStart(2,'0');
+ const p=[6,...enc.encode('$'+body+'*'+sum)];check(p.length<=64,'Position packet too long');return p})
+}
+function fields(data){return Object.fromEntries(dec.decode(data).split(/\r?\n/).filter(x=>x.includes('=')).map(x=>x.split('=')))}
+function identify(v){
+ check(v.board==='Baofeng DM-36'&&v.git==='8d8d503c-sat5','Expected DM-36 sat5. Received '+(v.board||'?')+' / '+(v.git||'?'))
+}
+function verify(v,lat,lon){
+ check(v['pos.src']==='host'&&Number(v['pos.age_s'])<=12,'No fresh Computer position. Check the position source.');
+ check(Math.abs(Number(v['pos.lat'])-lat)<0.0001&&Math.abs(Number(v['pos.lon'])-lon)<0.0001,'Position differs or is masked. Check radio position privacy settings.')
+}
+const delay=ms=>new Promise(r=>setTimeout(r,ms));
+class Link{
+ constructor(){this.seq=0;this.buf=[]}
+ close(){this.closed=true;if(this.pending)this.pending.fail(Error('Bluetooth disconnected'));if(this.device?.gatt.connected)this.device.gatt.disconnect()}
+ receive(data){
+  if(this.closed)return;
+  this.buf.push(...data);
+  while(this.buf.length>=6){
+   let a=this.buf;
+   if(a[0]!==165||a[1]!==90){a.shift();continue}
+   let n=a[4]+256*a[5];if(n>1200){a.shift();continue}
+   if(a.length<n+8)return;
+   const b=a.splice(0,n+8),p=this.pending;
+   if(!p||b[3]!==p.seq)continue;
+   if(crc(b.slice(2,-2))!==b[n+6]+256*b[n+7])return p.fail(Error('Radio reply checksum failed.'));
+   if(b[2]===255||b[6]!==0||n<1)return p.fail(Error('Radio rejected request. Status '+b[6]));
+   if(b[2]===(128|p.cmd))p.ok(Uint8Array.from(b.slice(7,-2)))
+  }
+ }
+ async request(cmd,payload=[]){
+  check(!this.closed&&!this.pending&&payload.length<=64,'Link busy or disconnected');
+  const seq=++this.seq&255,bytes=frame(cmd,seq,payload);
+  let timer;
+  try{return await new Promise((ok,fail)=>{
+   this.pending={cmd,seq,ok,fail};
+   timer=setTimeout(()=>fail(Error('No complete reply. Check Bluetooth status and reconnect.')),10000);
+   (async()=>{for(let i=0;i<bytes.length;i+=20){
+    check(!this.closed&&this.pending?.seq===seq,'Stopped');
+    await this.write(bytes.slice(i,i+20));if(i+20<bytes.length)await delay(35)
+   }})().catch(fail)
+  })}finally{clearTimeout(timer);this.pending=null}
+ }
+ async open(){
+  const d=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[0xffe1]});
+  this.device=d;
+  d.addEventListener('gattserverdisconnected',()=>{if(link===this)stop('Link lost. Switch back to Cable.')});
+  const g=await d.gatt.connect(),s=await g.getPrimaryService(0xffe1);
+  const rx=await s.getCharacteristic(0xffe2),tx=await s.getCharacteristic(0xffe3);
+  this.write=b=>tx.properties.write&&tx.writeValueWithResponse?tx.writeValueWithResponse(b):
+    tx.properties.writeWithoutResponse&&tx.writeValueWithoutResponse?tx.writeValueWithoutResponse(b):tx.writeValue(b);
+  rx.addEventListener('characteristicvaluechanged',e=>{const v=e.target.value;this.receive(new Uint8Array(v.buffer,v.byteOffset,v.byteLength))});
+  await rx.startNotifications();await delay(250);
+  identify(fields(await this.request(2)))
+ }
+ async sync(lat,lon,alt,now){
+  for(const p of messages(lat,lon,alt,now))await this.request(17,p);
+  const reply=await this.request(9,[13]);verify(fields(reply.slice(5)),lat,lon)
+ }
+}
+// Browser controls
+const el=id=>document.getElementById(id);
+let link=null,stamp=0;
+function clock(){el('utc').textContent=new Date().toISOString().slice(11,19)+' UTC'}
+clock();setInterval(clock,1000);
+function status(t){el('status').textContent=t}
+function stop(msg){const old=link;link=null;old?.close();el('connect').disabled=false;el('send').disabled=true;el('disconnect').hidden=true;status(msg)}
+if(!navigator.bluetooth){status('Open in a Web Bluetooth browser using localhost or HTTPS.');el('connect').disabled=true}
+el('gps').onclick=()=>{
+ const error=()=>{el('gps').disabled=false;el('manual').open=true;el('fix').textContent='Location unavailable. Check permissions or enter manually.'};
+ if(!navigator.geolocation)return error();
+ el('gps').disabled=true;
+ navigator.geolocation.getCurrentPosition(p=>{
+  const c=p.coords;if(Date.now()-p.timestamp>60000||c.accuracy>250)return error();
+  stamp=p.timestamp;el('gps').disabled=false;
+  el('lat').value=c.latitude.toFixed(6);el('lon').value=c.longitude.toFixed(6);el('alt').value=c.altitude==null?'':Math.round(c.altitude);
+  el('manual').open=true;el('fix').textContent='Accuracy ±'+Math.round(c.accuracy)+' m. '+(c.altitude==null?'Enter altitude below.':'Review before sending.')
+ },error,{enableHighAccuracy:true,timeout:20000,maximumAge:0})
+};
+for(const k of ['lat','lon'])el(k).oninput=()=>{stamp=0;el('fix').textContent='Manual observer position'};
+el('connect').onclick=async()=>{
+ const l=link=new Link();el('connect').disabled=true;status('Checking radio identity…');
+ try{await l.open();if(link!==l)return;el('disconnect').hidden=false;el('send').disabled=false;status('DM-36 · sat5 confirmed')}
+ catch(e){if(link===l)stop(e.message)}
+};
+el('disconnect').onclick=()=>stop('Disconnected. Return Host port to Cable.');
+el('send').onclick=async()=>{
+ const l=link;if(!l)return;
+ const a=['lat','lon','alt'].map(k=>el(k).valueAsNumber);
+ try{check(!stamp||Date.now()-stamp<120000,'Refresh phone location.');messages(...a,new Date())}catch(e){el('manual').open=true;status(e.message);return}
+ el('send').disabled=true;status('Sending and checking position…');
+ try{await l.sync(...a,new Date());if(link===l)stop('Position verified. Time message acknowledged. Return to Cable and open Tools → Satellite.')}
+ catch(e){if(link===l)stop('Sync unverified. '+e.message+' Return to Cable.')}
+};
+window.addEventListener('pagehide',()=>stop('Disconnected'));
+</script></html>
