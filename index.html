@@ -6,7 +6,7 @@
 *{box-sizing:border-box}body{background:#09131b;color:#e6f2fa;font:16px system-ui;margin:0 auto;padding:32px 20px;max-width:470px}header,aside{display:flex;justify-content:space-between;align-items:center}header{color:#ff995e;letter-spacing:2px;font:bold 13px monospace}h1{letter-spacing:-1px;margin:32px 0 6px}p,small{color:#adc2d3;line-height:1.5}section{margin:18px 0;padding:18px;background:#13222e;border:1px solid #294151;border-radius:20px}button,input{width:100%;font:600 16px system-ui;border:0;border-radius:12px;padding:14px}button{background:#ff934d;color:#1d120c;cursor:pointer;margin-top:12px}button:disabled{opacity:.45}input{background:#233948;color:white;margin-top:7px}aside{gap:9px}label{font-size:13px;color:#aec3d2;display:block;min-width:0}#status{color:#75e6c0;white-space:pre-line}#disconnect{background:#273947;color:white}time{color:#b6cbd9;letter-spacing:0}summary{cursor:pointer;padding:12px 0}strong{font-size:18px}details{margin-top:12px}
 </style>
 <header>FFG-24 / HELLBATS <time id="utc"></time></header>
-<h1>Satellite sync</h1><small>Baofeng DM-36 · sat5</small>
+<h1>Satellite sync</h1><small>Baofeng DM-36 · sat5 · Web 1.1</small>
 <section><strong>1 &nbsp; Observer position</strong>
 <p id="fix">Use precise location outdoors, or enter the coordinates yourself.</p>
 <button id="gps">Use phone location</button>
@@ -17,6 +17,7 @@
 <section><strong>2 &nbsp; Radio link</strong>
 <p>Set Settings → Location → Position source to Computer. Under Settings → Connections → Host port, select Bluetooth.</p>
 <button id="connect">Choose radio</button>
+<button id="all" style="background:#273947;color:white">Show all Bluetooth devices</button>
 <p id="status" role="status">Disconnected</p>
 <button id="send" disabled>Send position &amp; UTC</button>
 <button id="disconnect" hidden>Disconnect</button></section>
@@ -86,16 +87,27 @@ class Link{
    }})().catch(fail)
   })}finally{clearTimeout(timer);this.pending=null}
  }
- async open(){
-  const d=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[0xffe1]});
+ async open(all,stage){
+  const uuid=id=>'0000'+id+'-0000-1000-8000-00805f9b34fb';
+  const opts=all?{acceptAllDevices:true}:{filters:[{namePrefix:'ET25SE'}]};
+  stage('Opening Bluetooth picker');
+  const d=await navigator.bluetooth.requestDevice({...opts,optionalServices:[uuid('ffe1')]});
+  check(d&&!this.closed,'No device selected.');
+  stage('Connecting to radio');
   this.device=d;
   d.addEventListener('gattserverdisconnected',()=>{if(link===this)stop('Link lost. Switch back to Cable.')});
-  const g=await d.gatt.connect(),s=await g.getPrimaryService(0xffe1);
-  const rx=await s.getCharacteristic(0xffe2),tx=await s.getCharacteristic(0xffe3);
+  const g=await d.gatt.connect();
+  if(this.closed){g.disconnect();return}
+  stage('Finding FFE1');
+  const s=await g.getPrimaryService(uuid('ffe1'));
+  stage('Finding FFE2 and FFE3');
+  const rx=await s.getCharacteristic(uuid('ffe2')),tx=await s.getCharacteristic(uuid('ffe3'));
   this.write=b=>tx.properties.write&&tx.writeValueWithResponse?tx.writeValueWithResponse(b):
     tx.properties.writeWithoutResponse&&tx.writeValueWithoutResponse?tx.writeValueWithoutResponse(b):tx.writeValue(b);
   rx.addEventListener('characteristicvaluechanged',e=>{const v=e.target.value;this.receive(new Uint8Array(v.buffer,v.byteOffset,v.byteLength))});
+  stage('Enabling notifications');
   await rx.startNotifications();await delay(250);
+  stage('Reading firmware version');
   identify(fields(await this.request(2)))
  }
  async sync(lat,lon,alt,now){
@@ -108,9 +120,11 @@ const el=id=>document.getElementById(id);
 let link=null,stamp=0;
 function clock(){el('utc').textContent=new Date().toISOString().slice(11,19)+' UTC'}
 clock();setInterval(clock,1000);
-function status(t){el('status').textContent=t}
-function stop(msg){const old=link;link=null;old?.close();el('connect').disabled=false;el('send').disabled=true;el('disconnect').hidden=true;status(msg)}
-if(!navigator.bluetooth){status('Open in a Web Bluetooth browser using localhost or HTTPS.');el('connect').disabled=true}
+function report(t){el('status').textContent=t}
+function explain(e){return e?.message||e?.name|| (typeof e==='string'&&e) || 'No error details from browser.'}
+function busy(on){el('connect').disabled=el('all').disabled=on||!navigator.bluetooth?.requestDevice}
+function stop(msg){const old=link;link=null;busy(false);el('send').disabled=true;el('disconnect').hidden=true;report(msg);old?.close()}
+if(!navigator.bluetooth?.requestDevice)stop('Open this page in Bluefy with Bluetooth enabled.')
 el('gps').onclick=()=>{
  const error=()=>{el('gps').disabled=false;el('manual').open=true;el('fix').textContent='Location unavailable. Check permissions or enter manually.'};
  if(!navigator.geolocation)return error();
@@ -123,19 +137,27 @@ el('gps').onclick=()=>{
  },error,{enableHighAccuracy:true,timeout:20000,maximumAge:0})
 };
 for(const k of ['lat','lon'])el(k).oninput=()=>{stamp=0;el('fix').textContent='Manual observer position'};
-el('connect').onclick=async()=>{
- const l=link=new Link();el('connect').disabled=true;status('Checking radio identity…');
- try{await l.open();if(link!==l)return;el('disconnect').hidden=false;el('send').disabled=false;status('DM-36 · sat5 confirmed')}
- catch(e){if(link===l)stop(e.message)}
+async function pair(all){
+ const l=link=new Link();busy(true);el('disconnect').hidden=false;
+ let step='Bluetooth',timer;
+ function stage(s){
+  check(l===link,'Cancelled');step=s;report(s+'…');clearTimeout(timer);
+  timer=setTimeout(()=>{if(link===l)stop(step+' timed out. Disconnect nRF Connect and check Bluefy Bluetooth permission.')},s.includes('picker')?45000:15000)
+ }
+ try{await l.open(all,stage);if(link!==l)return;el('send').disabled=false;report('DM-36 · sat5 confirmed')}
+ catch(e){if(link===l)stop(step+' — '+explain(e))}
+ finally{clearTimeout(timer)}
 };
+el('connect').onclick=()=>pair(false);
+el('all').onclick=()=>pair(true);
 el('disconnect').onclick=()=>stop('Disconnected. Return Host port to Cable.');
 el('send').onclick=async()=>{
  const l=link;if(!l)return;
  const a=['lat','lon','alt'].map(k=>el(k).valueAsNumber);
- try{check(!stamp||Date.now()-stamp<120000,'Refresh phone location.');messages(...a,new Date())}catch(e){el('manual').open=true;status(e.message);return}
- el('send').disabled=true;status('Sending and checking position…');
+ try{check(!stamp||Date.now()-stamp<120000,'Refresh phone location.');messages(...a,new Date())}catch(e){el('manual').open=true;report(explain(e));return}
+ el('send').disabled=true;report('Sending and checking position…');
  try{await l.sync(...a,new Date());if(link===l)stop('Position verified. Time message acknowledged. Return to Cable and open Tools → Satellite.')}
- catch(e){if(link===l)stop('Sync unverified. '+e.message+' Return to Cable.')}
+ catch(e){if(link===l)stop('Sync unverified. '+explain(e)+' Return to Cable.')}
 };
 window.addEventListener('pagehide',()=>stop('Disconnected'));
 </script></html>
