@@ -6,7 +6,7 @@
 *{box-sizing:border-box}body{background:#09131b;color:#e6f2fa;font:16px system-ui;margin:0 auto;padding:32px 20px;max-width:470px}header,aside{display:flex;justify-content:space-between;align-items:center}header{color:#ff995e;letter-spacing:2px;font:bold 13px monospace}h1{letter-spacing:-1px;margin:32px 0 6px}p,small{color:#adc2d3;line-height:1.5}section{margin:18px 0;padding:18px;background:#13222e;border:1px solid #294151;border-radius:20px}button,input{width:100%;font:600 16px system-ui;border:0;border-radius:12px;padding:14px}button{background:#ff934d;color:#1d120c;cursor:pointer;margin-top:12px}button:disabled{opacity:.45}input{background:#233948;color:white;margin-top:7px}aside{gap:9px}label{font-size:13px;color:#aec3d2;display:block;min-width:0}#status{color:#75e6c0;white-space:pre-line}#disconnect{background:#273947;color:white}time{color:#b6cbd9;letter-spacing:0}summary{cursor:pointer;padding:12px 0}strong{font-size:18px}details{margin-top:12px}
 </style>
 <header>FFG-24 / HELLBATS <time id="utc"></time></header>
-<h1>Satellite sync</h1><small>Baofeng DM-36 · sat5 · Web 1.1</small>
+<h1>Satellite sync</h1><small>Baofeng DM-36 · sat5 / sat6 · Web 1.2</small>
 <section><strong>1 &nbsp; Observer position</strong>
 <p id="fix">Use precise location outdoors, or enter the coordinates yourself.</p>
 <button id="gps">Use phone location</button>
@@ -49,7 +49,7 @@ function messages(lat,lon,alt,now){
 }
 function fields(data){return Object.fromEntries(dec.decode(data).split(/\r?\n/).filter(x=>x.includes('=')).map(x=>x.split('=')))}
 function identify(v){
- check(v.board==='Baofeng DM-36'&&v.git==='8d8d503c-sat5','Expected DM-36 sat5. Received '+(v.board||'?')+' / '+(v.git||'?'))
+ check(v.board==='Baofeng DM-36'&&['8d8d503c-sat5','8d8d503c-sat6'].includes(v.git),'Expected DM-36 sat5 or sat6. Received '+(v.board||'?')+' / '+(v.git||'?'))
 }
 function verify(v,lat,lon){
  check(v['pos.src']==='host'&&Number(v['pos.age_s'])<=12,'No fresh Computer position. Check the position source.');
@@ -108,7 +108,7 @@ class Link{
   stage('Enabling notifications');
   await rx.startNotifications();await delay(250);
   stage('Reading firmware version');
-  identify(fields(await this.request(2)))
+  const info=fields(await this.request(2));identify(info);this.build=info.git
  }
  async sync(lat,lon,alt,now){
   for(const p of messages(lat,lon,alt,now))await this.request(17,p);
@@ -144,7 +144,7 @@ async function pair(all){
   check(l===link,'Cancelled');step=s;report(s+'…');clearTimeout(timer);
   timer=setTimeout(()=>{if(link===l)stop(step+' timed out. Disconnect nRF Connect and check Bluefy Bluetooth permission.')},s.includes('picker')?45000:15000)
  }
- try{await l.open(all,stage);if(link!==l)return;el('send').disabled=false;report('DM-36 · sat5 confirmed')}
+ try{await l.open(all,stage);if(link!==l)return;el('send').disabled=false;report('DM-36 · '+l.build+' confirmed')}
  catch(e){if(link===l)stop(step+' — '+explain(e))}
  finally{clearTimeout(timer)}
 };
