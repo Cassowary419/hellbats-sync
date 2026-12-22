@@ -1,13 +1,18 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://celestrak.org; base-uri 'none'; form-action 'none'">
 <title>Hellbats • Radio sync</title>
 <style>
 *{box-sizing:border-box}body{background:#09131b;color:#e6f2fa;font:16px system-ui;margin:0 auto;padding:32px 20px;max-width:470px}header,aside{display:flex;justify-content:space-between;align-items:center}header{color:#ff995e;letter-spacing:2px;font:bold 13px monospace}h1{letter-spacing:-1px;margin:32px 0 6px}p,small{color:#adc2d3;line-height:1.5}section{margin:18px 0;padding:18px;background:#13222e;border:1px solid #294151;border-radius:20px}button,input{width:100%;font:600 16px system-ui;border:0;border-radius:12px;padding:14px}button{background:#ff934d;color:#1d120c;cursor:pointer;margin-top:12px}button:disabled{opacity:.45}input{background:#233948;color:white;margin-top:7px}aside{gap:9px}label{font-size:13px;color:#aec3d2;display:block;min-width:0}#status{color:#75e6c0;white-space:pre-line}#disconnect{background:#273947;color:white}time{color:#b6cbd9;letter-spacing:0}summary{cursor:pointer;padding:12px 0}strong{font-size:18px}details{margin-top:12px}
+
+#rows div{padding:12px 0;border-top:1px solid #324858}#rows small{display:block}
+#source{display:block;margin:12px 0}#inspect,#send{background:#263e50;color:#def0ff}
+#status{position:sticky;top:6px;z-index:1;padding:12px;background:#102c31;border-radius:12px;font-size:15px}
+button:disabled{cursor:default}#rows{overflow-wrap:anywhere}h1{margin-top:20px}
 </style>
 <header>FFG-24 / HELLBATS <time id="utc"></time></header>
-<h1>Satellite sync</h1><small>Baofeng DM-36 · sat5 / sat6 / sat7 · Web 1.3</small>
-<section><strong>1 &nbsp; Observer position</strong>
+<h1>Satellite sync</h1><small>Baofeng DM-36 · sat5 / sat6 / sat7 / sat8 · Web 2.0</small>
+<p id="status" role="status">Disconnected</p><section><strong>1 &nbsp; Observer position</strong>
 <p id="fix">Use precise location outdoors, or enter the coordinates yourself.</p>
 <button id="gps">Use phone location</button>
 <details id="manual"><summary>Review or enter manually</summary>
@@ -18,10 +23,18 @@
 <p>Set Settings → Location → Position source to Computer. Under Settings → Connections → Host port, select Bluetooth.</p>
 <button id="connect">Choose radio</button>
 <button id="all" style="background:#273947;color:white">Show all Bluetooth devices</button>
-<p id="status" role="status">Disconnected</p>
+
+<button id="everything" disabled>Sync everything</button>
+<small>Send the reviewed position and UTC, then update all eligible installed orbits.</small>
 <button id="send" disabled>Send position &amp; UTC</button>
 <button id="disconnect" hidden>Disconnect</button></section>
-<small>Switch Host port back to Cable after use. Location is shared with the radio’s position features. Turn off automatic beacons before syncing. Sat7 saves an approximate location and altitude on the radio for future passes. Wait 10 seconds after syncing before powering off. This page does not upload or save coordinates.</small>
+<section><strong>3 &nbsp; Orbital data</strong>
+<small id="source">Check installed satellites without sending a location.</small>
+<div id="rows"></div>
+<button disabled id="inspect">Check for updates</button>
+<button disabled id="update">Update orbits only</button>
+<details><summary>Source and limits</summary><small>CelesTrak amateur catalog · age in whole days. Only newer records up to 30 days old are eligible. Updates use catalog names. Missing satellites stay on the radio. The phone caches orbital data for offline use. Keep Bluefy open during transfers.</small></details></section>
+<small>Switch Host port back to Cable after use. Location is shared with the radio’s position features. Turn off automatic beacons before syncing. Sat7 and sat8 save an approximate location and altitude on the radio for future passes. Wait 10 seconds after syncing before powering off. This page does not upload or save coordinates.</small>
 <script>
 'use strict';
 const enc=new TextEncoder(),dec=new TextDecoder();
@@ -49,7 +62,7 @@ function messages(lat,lon,alt,now){
 }
 function fields(data){return Object.fromEntries(dec.decode(data).split(/\r?\n/).filter(x=>x.includes('=')).map(x=>x.split('=')))}
 function identify(v){
- check(v.board==='Baofeng DM-36'&&['8d8d503c-sat5','8d8d503c-sat6','8d8d503c-sat7'].includes(v.git),'Expected DM-36 sat5, sat6 or sat7. Received '+(v.board||'?')+' / '+(v.git||'?'))
+ check(v.board==='Baofeng DM-36'&&['8d8d503c-sat5','8d8d503c-sat6','8d8d503c-sat7','8d8d503c-sat8'].includes(v.git),'Expected DM-36 sat5, sat6, sat7 or sat8. Received '+(v.board||'?')+' / '+(v.git||'?'))
 }
 function verify(v,lat,lon){
  check(v['pos.src']==='host'&&Number(v['pos.age_s'])<=12,'No fresh Computer position. Check the position source.');
@@ -115,6 +128,115 @@ class Link{
   const reply=await this.request(9,[13]);verify(fields(reply.slice(5)),lat,lon)
  }
 }
+const feedURL='https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=tle';
+const cacheKey='hellbats.amateur.v2';
+const day=86400;
+const nowSec=()=>Math.floor(Date.now()/1000);
+function validLine(s){
+ if(!/^[ -~]{68}[0-9]$/.test(s))return false;
+ let sum=0;
+ for(const c of s.slice(0,68))sum+=c==='-'?1:(Number(c)||0);
+ return sum%10===Number(s[68])
+}
+function parseFeed(text){
+ const lines=text.split(/\r?\n/),out=new Map();
+ for(let i=0;i+1<lines.length;i++){
+  const a=lines[i],b=lines[i+1];
+  if(!/^1 \d{5}[UCS]/.test(a)||!/^2 \d{5} /.test(b)||a.slice(2,7)!==b.slice(2,7)||!validLine(a)||!validLine(b))continue;
+  const id=+a.slice(2,7),y=2000+Number(a.slice(18,20)),d=+a.slice(20,23);
+  if(!id||!/^\d{5}\.\d{8} /.test(a.slice(18,33))||y>=2057||d<1||d>(y%4?365:366))continue;
+  const epoch=Date.UTC(y,0,d)/1000+Math.floor(Number(a.slice(24,32))*864/1000000);
+  const angle=j=>Number(b.slice(j,j+8)),motion=Number(b.slice(52,63));
+  if(![32,43,52,61,63].every(j=>a[j]===' ')||![7,16,25,33,42,51].every(j=>b[j]===' ')||
+    !/^\d{7}$/.test(b.slice(26,33))||!(motion>0&&motion<20)||!(Math.abs(Number(a.slice(33,43)))<=.01)||
+    ![8,17,34,43].every(j=>/^ *\d+\.\d{4}$/.test(b.slice(j,j+8))&&angle(j)<360)||angle(8)>180)continue;
+  const name=({25544:'ISS',27607:'SO-50',43017:'AO-91',61781:'AO-123',63217:'TEVEL2-1'})[id]||(lines[i-1]||'').trim().replace(/^0 /,'');
+  if(!/^[ -~]{1,48}$/.test(name))continue;
+  if(!out.has(id)||out.get(id).epoch<epoch)out.set(id,{id,epoch,name,a,b})
+ }
+ check(out.size,'No usable orbital records in feed.');return out
+}
+let memoryCache;
+async function bulletin(){
+ let saved=memoryCache;
+ try{saved=saved||JSON.parse(localStorage.getItem(cacheKey))}catch{}
+ const cached=()=>({data:parseFeed(saved.text),source:'Cached '+new Date(saved.at).toISOString().slice(0,16).replace('T',' ')+' UTC'});
+ if(saved&&saved.at<=Date.now()&&Date.now()-saved.at<7200000){try{return cached()}catch{}}
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
+ try{
+  const r=await fetch(feedURL,{signal:controller.signal,credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store'});
+  check(r.ok,'Feed unavailable');
+  const text=await r.text(),data=parseFeed(text);
+  memoryCache={text,at:Date.now()};
+  let source='CelesTrak · live';
+  try{localStorage.setItem(cacheKey,JSON.stringify(memoryCache))}catch{source+=' · session cache only'}
+  return {source,data}
+ }catch{
+  if(saved&&saved.at<=Date.now()){try{return cached()}catch{}}
+  return {source:'Feed unavailable · showing radio only',data:new Map()}
+ }finally{clearTimeout(timer)}
+}
+const le16=x=>[x&255,(x>>>8)&255],le32=x=>[...le16(x),...le16(x>>>16)];
+const u16=(b,i=0)=>b[i]+256*b[i+1],u32=(b,i)=>u16(b,i)+65536*u16(b,i+2);
+function crc32(bytes){
+ let c=-1;for(const x of bytes){c^=x;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0)}
+ return (c^-1)>>>0
+}
+const sat=(l,...args)=>l.request(0x26,args);
+async function inventory(l){
+ const h=await sat(l,0);
+ check(h.length===5&&h[0]===7&&u16(h,1)>0&&u16(h,3)<=u16(h,1)&&u16(h,1)<=10,'Unexpected satellite capabilities. No update attempted.');
+ const n=u16(h,3),rows=new Map();
+ while(rows.size<n){
+  const p=await sat(l,1,...le16(rows.size));
+  check(p[0]>0&&p.length===1+p[0]*8&&rows.size+p[0]<=n,'Incomplete satellite list.');
+  for(let i=1;i<p.length;i+=8){
+   const id=u32(p,i);
+   check(id>0&&id<=99999&&!rows.has(id),'Invalid satellite ID.');
+   rows.set(id,u32(p,i+4))
+  }
+ }
+ return rows
+}
+function plan(rows,data,now=nowSec()){
+ return [...rows].map(([id,old])=>{
+  const r=data.get(id);
+  const state=!r?'Unavailable':r.epoch<=old?'Unchanged':r.epoch>now?'Future epoch':now-r.epoch>30*day?'Too old':'Update';
+  return {id,old,r,state}
+ })
+}
+function serialize(records){
+ return [...records].sort((x,y)=>x.id-y.id).flatMap(r=>{
+  const name=enc.encode(r.name);
+  return [...le32(r.id),name.length,...name,...enc.encode(r.a+r.b)]
+ })
+}
+async function upload(l,rows,data,progress){
+ const records=plan(rows,data).filter(x=>x.state==='Update').map(x=>x.r);
+ if(!records.length)return 0;
+ const bytes=serialize(records),sum=le32(crc32(bytes));
+ const tx=await sat(l,2,...le16(records.length),...le16(bytes.length),...sum);
+ check(tx.length===2,'Bad transaction ID. Reconnect and check orbits.');
+ let committing=false;
+ try{
+  for(let i=0;i<bytes.length;i+=59){
+   const chunk=bytes.slice(i,i+59),ack=await sat(l,3,...tx,...le16(i),...chunk);
+   check(ack.length===2&&u16(ack)===i+chunk.length,'Wrong data offset.');
+   progress('Sending orbits · '+Math.round(100*(i+chunk.length)/bytes.length)+'%')
+  }
+  progress('Saving and reading back orbits…');committing=true;
+  check((await sat(l,4,...tx,...sum)).length===0,'Unexpected commit reply.');
+  const after=await inventory(l),expected=new Map(rows);
+  for(const r of records)expected.set(r.id,r.epoch);
+  check(after.size===expected.size&&[...expected].every(([id,t])=>after.get(id)===t),'Orbit inventory differs.');
+  return records.length
+ }catch(e){
+  if(!l.closed){try{await sat(l,5,...tx)}catch{}}
+  throw Error((committing?'Commit unverified. Recheck before retrying. ':'Transfer interrupted. ')+e.message)
+ }
+}
+
+
 // Browser controls
 const el=id=>document.getElementById(id);
 let link=null,stamp=0;
@@ -123,7 +245,7 @@ clock();setInterval(clock,1000);
 function report(t){el('status').textContent=t}
 function explain(e){return e?.message||e?.name|| (typeof e==='string'&&e) || 'No error details from browser.'}
 function busy(on){el('connect').disabled=el('all').disabled=on||!navigator.bluetooth?.requestDevice}
-function stop(msg){const old=link;link=null;busy(false);el('send').disabled=true;el('disconnect').hidden=true;report(msg);old?.close()}
+function stop(msg){const old=link;link=null;busy(false);actions(false);el('disconnect').hidden=true;report(msg);old?.close()}
 if(!navigator.bluetooth?.requestDevice)stop('Open this page in Bluefy with Bluetooth enabled.')
 el('gps').onclick=()=>{
  const error=()=>{el('gps').disabled=false;el('manual').open=true;el('fix').textContent='Location unavailable. Check permissions or enter manually.'};
@@ -138,26 +260,73 @@ el('gps').onclick=()=>{
 };
 for(const k of ['lat','lon'])el(k).oninput=()=>{stamp=0;el('fix').textContent='Manual observer position'};
 async function pair(all){
- const l=link=new Link();busy(true);el('disconnect').hidden=false;
+ ready=false;el("rows").replaceChildren();el("source").textContent="Check installed satellites.";const l=link=new Link();busy(true);el('disconnect').hidden=false;
  let step='Bluetooth',timer;
  function stage(s){
   check(l===link,'Cancelled');step=s;report(s+'…');clearTimeout(timer);
   timer=setTimeout(()=>{if(link===l)stop(step+' timed out. Disconnect nRF Connect and check Bluefy Bluetooth permission.')},s.includes('picker')?45000:15000)
  }
- try{await l.open(all,stage);if(link!==l)return;el('send').disabled=false;report('DM-36 · '+l.build+' confirmed')}
+ try{await l.open(all,stage);if(link!==l)return;actions(true);report('DM-36 · '+l.build+' confirmed')}
  catch(e){if(link===l)stop(step+' — '+explain(e))}
  finally{clearTimeout(timer)}
 };
 el('connect').onclick=()=>pair(false);
 el('all').onclick=()=>pair(true);
 el('disconnect').onclick=()=>stop('Disconnected. Return Host port to Cable.');
-el('send').onclick=async()=>{
- const l=link;if(!l)return;
- const a=['lat','lon','alt'].map(k=>el(k).valueAsNumber);
- try{check(!stamp||Date.now()-stamp<120000,'Refresh phone location.');messages(...a,new Date())}catch(e){el('manual').open=true;report(explain(e));return}
- el('send').disabled=true;report('Sending and checking position…');
- try{await l.sync(...a,new Date());if(link===l)stop('Position verified. Time message acknowledged. Return to Cable and open Tools → Satellite.')}
- catch(e){if(link===l)stop('Sync unverified. '+explain(e)+' Return to Cable.')}
-};
+function actions(enabled){
+ for(const id of ['send','inspect','everything','update'])el(id).disabled=!enabled||id==='update'&&!ready
+}
+let ready=false;
+function render(rows,feed){
+ const list=el('rows'),items=plan(rows,feed.data);
+ list.replaceChildren();
+ const count=items.filter(x=>x.state==='Update').length;
+ ready=count>0;
+ el('source').textContent=feed.source+' · '+count+' of '+items.length+' ready';
+ if(!items.length)list.textContent='No satellites installed. Load a satellite kit first.';
+ for(const {id,old,r,state} of items){
+  const row=document.createElement('div'),title=document.createElement('b'),detail=document.createElement('small');
+  title.textContent=(r?.name||'Satellite')+' · '+id;
+  const age=t=>t>nowSec()?'future':Math.floor((nowSec()-t)/day)+'d';
+  detail.textContent='Radio '+age(old)+(state==='Update'?' → '+age(r.epoch):'')+' · '+state;
+  detail.style.color=state==='Update'?'#75e6c0':state==='Unchanged'&&nowSec()-old<=30*day?'#adc2d3':'#ffba80';
+  row.append(title,detail);list.append(row)
+ }
+}
+async function run(mode){
+ const l=link;if(!l||el('send').disabled)return;
+ let result='';
+ const progress=t=>{if(l===link)report(result+t)};
+ const pos=['lat','lon','alt'].map(k=>el(k).valueAsNumber);
+ if(mode==='send'||mode==='everything'){
+  try{check(!stamp||Date.now()-stamp<120000,'Refresh phone location.');messages(...pos,new Date())}
+  catch(e){el('manual').open=true;report(explain(e));el('lat').focus();return}
+ }
+ actions(false);
+ try{
+  if(mode==='send'||mode==='everything'){
+   progress('Checking position…');await l.sync(...pos,new Date());
+   result='Position verified. UTC acknowledged. ';
+   if(mode==='send'){if(link===l)stop(result+'Return to Cable.');return}
+  }
+  progress('Reading satellite inventory…');
+  const rows=await inventory(l);
+  progress('Checking CelesTrak…');
+  const feed=await bulletin();
+  if(link!==l)return;
+  render(rows,feed);
+  if(mode==='inspect'){actions(true);progress(ready?'Review updates below.':'Check complete. See orbit details.');return}
+  const n=await upload(l,rows,feed.data,progress);
+  if(link!==l)return;
+  if(n){
+   for(const x of plan(rows,feed.data))if(x.state==='Update')rows.set(x.id,x.r.epoch);
+   render(rows,feed)
+  }
+  const skipped=plan(rows,feed.data).filter(x=>x.state!=='Unchanged').length;
+  stop(result+(n?n+' orbit updates verified. ':'No orbits written. ')+(skipped?skipped+' skipped. ':'')+'Return to Cable.')
+ }catch(e){if(link===l)stop(result+explain(e)+' Reconnect to verify. Return to Cable when finished.')}
+}
+for(const id of ['send','inspect','everything','update'])el(id).onclick=()=>run(id);
+
 window.addEventListener('pagehide',()=>stop('Disconnected'));
 </script></html>
