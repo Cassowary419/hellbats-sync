@@ -11,7 +11,7 @@
 button:disabled{cursor:default}#rows{overflow-wrap:anywhere}h1{margin-top:20px}
 </style>
 <header>FFG-24 / HELLBATS <time id="utc"></time></header>
-<h1>Satellite sync</h1><small>Baofeng DM-36 · sat5 / sat6 / sat7 / sat8 · Web 2.0</small>
+<h1>Satellite sync</h1><small>Baofeng DM-36 · sat5–sat11 · Web 2.1</small>
 <p id="status" role="status">Disconnected</p><section><strong>1 &nbsp; Observer position</strong>
 <p id="fix">Use precise location outdoors, or enter the coordinates yourself.</p>
 <button id="gps">Use phone location</button>
@@ -34,7 +34,7 @@ button:disabled{cursor:default}#rows{overflow-wrap:anywhere}h1{margin-top:20px}
 <button disabled id="inspect">Check for updates</button>
 <button disabled id="update">Update orbits only</button>
 <details><summary>Source and limits</summary><small>CelesTrak amateur catalog · age in whole days. Only newer records up to 30 days old are eligible. Updates use catalog names. Missing satellites stay on the radio. The phone caches orbital data for offline use. Keep Bluefy open during transfers.</small></details></section>
-<small>Switch Host port back to Cable after use. Location is shared with the radio’s position features. Turn off automatic beacons before syncing. Sat7 and sat8 save an approximate location and altitude on the radio for future passes. Wait 10 seconds after syncing before powering off. This page does not upload or save coordinates.</small>
+<small>Switch Host port back to Cable after use. Location is shared with the radio’s position features. Turn off automatic beacons before syncing. Sat7 through sat11 save an approximate location and altitude on the radio for future passes. Wait 10 seconds after syncing before powering off. This page does not upload or save coordinates.</small>
 <script>
 'use strict';
 const enc=new TextEncoder(),dec=new TextDecoder();
@@ -62,7 +62,7 @@ function messages(lat,lon,alt,now){
 }
 function fields(data){return Object.fromEntries(dec.decode(data).split(/\r?\n/).filter(x=>x.includes('=')).map(x=>x.split('=')))}
 function identify(v){
- check(v.board==='Baofeng DM-36'&&['8d8d503c-sat5','8d8d503c-sat6','8d8d503c-sat7','8d8d503c-sat8'].includes(v.git),'Expected DM-36 sat5, sat6, sat7 or sat8. Received '+(v.board||'?')+' / '+(v.git||'?'))
+ check(v.board==='Baofeng DM-36'&&['8d8d503c-sat5','8d8d503c-sat6','8d8d503c-sat7','8d8d503c-sat8','8d8d503c-sat9','8d8d503c-sat10','8d8d503c-sat11'].includes(v.git),'Expected DM-36 sat5, sat6, sat7, sat8, sat9, sat10 or sat11. Received '+(v.board||'?')+' / '+(v.git||'?'))
 }
 function verify(v,lat,lon){
  check(v['pos.src']==='host'&&Number(v['pos.age_s'])<=12,'No fresh Computer position. Check the position source.');
